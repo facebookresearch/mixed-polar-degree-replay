@@ -1,3 +1,8 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """Portable positive and negative controls for the frozen certificate."""
 
 from __future__ import annotations
@@ -9,6 +14,29 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+
+COPYRIGHT_HEADER: bytes = (
+    b"# Copyright (c) Meta Platforms, Inc. and affiliates.\n"
+    b"#\n"
+    b"# This source code is licensed under the MIT license found in the\n"
+    b"# LICENSE file in the root directory of this source tree.\n\n"
+)
+
+
+def check_copyright(blobs: dict[str, bytes]) -> None:
+    for name, data in blobs.items():
+        if not name.endswith(".py"):
+            continue
+        offset = 0
+        for line in data.split(b"\n", 16)[:16]:
+            if data.startswith(COPYRIGHT_HEADER, offset):
+                break
+            offset += len(line) + 1
+        else:
+            raise ValueError(
+                f"{name}: missing approved copyright header in first 16 lines"
+            )
 
 
 class ReplayTest(unittest.TestCase):
@@ -45,6 +73,35 @@ class ReplayTest(unittest.TestCase):
         manifest = "".join(lines).encode("ascii")
         self.write("MANIFEST.tsv", manifest)
         return hashlib.sha256(manifest).hexdigest()
+
+    def test_packaged_copyright_headers(self) -> None:
+        check_copyright(self.api["verify"](self.root, self.pin))
+
+    def test_copyright_header_controls(self) -> None:
+        for name in ("replay.py", "tests/test_replay.py"):
+            data = self.payload[name]
+            self.assertTrue(data.startswith(COPYRIGHT_HEADER))
+            body = data.removeprefix(COPYRIGHT_HEADER)
+            self.write(name, b"#\n" * 15 + data)
+            check_copyright(self.api["verify"](self.root, self.repin()))
+            for kind, changed in (
+                ("missing", body),
+                (
+                    "wrong holder",
+                    data.replace(b"Meta Platforms, Inc.", b"Other Corp.", 1),
+                ),
+                ("line 17", b"#\n" * 16 + data),
+            ):
+                with self.subTest(name=name, control=kind):
+                    self.write(name, changed)
+                    blobs = self.api["verify"](self.root, self.repin())
+                    with self.assertRaisesRegex(
+                        ValueError, "missing approved copyright header"
+                    ) as raised:
+                        check_copyright(blobs)
+                    self.assertEqual(str(raised.exception).split(":", 1)[0], name)
+            self.write(name, data)
+            self.repin()
 
     def test_clean_exact_replay(self) -> None:
         expected = (
